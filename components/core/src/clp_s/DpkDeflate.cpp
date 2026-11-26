@@ -88,10 +88,7 @@ bool start_dpk() {
     config.enable_thread_pinning = 0;
     config.startup_timeout_ms = 30'000;
 
-    // dpKernels logs with printf, partly from its own threads; send that to stderr so it doesn't
-    // mix with clp-s's results. Its threads may still be starting (and printing) after
-    // dpk_embed_runtime_start() returns, so keep the redirect until a task is prepared on every
-    // submit thread: each prepare waits for that thread to answer.
+    
     std::fflush(stdout);
     int const saved_stdout = dup(STDOUT_FILENO);
     dup2(STDERR_FILENO, STDOUT_FILENO);
