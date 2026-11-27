@@ -888,6 +888,11 @@ CommandLineArguments::parse_arguments(int argc, char const** argv) {
                     "path",
                     po::value<std::string>(&file_options.output_path)->value_name("PATH"),
                     "File output path"
+            )(
+                    "plain-text",
+                    po::bool_switch(&file_options.plain_text),
+                    "Write results as plain text, exactly as standard output would, instead of"
+                    " msgpack"
             );
 
             std::vector<std::string> unrecognized_options

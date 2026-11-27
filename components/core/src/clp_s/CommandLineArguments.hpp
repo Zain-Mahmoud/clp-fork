@@ -44,6 +44,7 @@ public:
 
     struct FileOutputHandlerOptions {
         std::string output_path;
+        bool plain_text{false};  // write what standard output would, instead of msgpack
     };
 
     struct NetworkOutputHandlerOptions {

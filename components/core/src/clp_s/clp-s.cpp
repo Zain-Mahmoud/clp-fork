@@ -305,10 +305,16 @@ bool search_archive(
         std::visit(
                 clp::overloaded{
                         [&](CommandLineArguments::FileOutputHandlerOptions const& options) -> void {
-                            output_handler = std::make_unique<clp_s::FileOutputHandler>(
-                                    options.output_path,
-                                    true
-                            );
+                            if (options.plain_text) {
+                                output_handler = std::make_unique<clp_s::TextFileOutputHandler>(
+                                        options.output_path
+                                );
+                            } else {
+                                output_handler = std::make_unique<clp_s::FileOutputHandler>(
+                                        options.output_path,
+                                        true
+                                );
+                            }
                         },
                         [&](CommandLineArguments::NetworkOutputHandlerOptions const& options)
                                 -> void {
@@ -590,7 +596,7 @@ int run_command(int argc, char const* argv[]) {
 
 namespace {
 /**
- * Runs `clp-s s <archives_dir> <query> file --path <output_path>`.
+ * Runs `clp-s s <archives_dir> <query> file --path <output_path> --plain-text`.
  * @return clp-s's exit code.
  */
 int run_query(
@@ -605,9 +611,10 @@ int run_query(
                query.c_str(),
                "file",
                "--path",
-               output_path.c_str()};
+               output_path.c_str(),
+               "--plain-text"};
     try {
-        return run_command(7, argv);
+        return run_command(8, argv);
     } catch (std::exception const& e) {
         SPDLOG_ERROR("batch: query failed - {}", e.what());
         return 1;
