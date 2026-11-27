@@ -1,6 +1,8 @@
+#include <atomic>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -8,7 +10,9 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <mongocxx/instance.hpp>
@@ -32,6 +36,7 @@
 #include "../reducer/network_utils.hpp"
 #include "CommandLineArguments.hpp"
 #include "Defs.hpp"
+#include "DocaDeflate.hpp"
 #include "JsonConstructor.hpp"
 #include "JsonParser.hpp"
 #include "kv_ir_search.hpp"
@@ -411,21 +416,7 @@ bool search_archive(
 }
 }  // namespace
 
-int main(int argc, char const* argv[]) {
-    try {
-        auto stderr_logger = spdlog::stderr_logger_st("stderr");
-        spdlog::set_default_logger(stderr_logger);
-        spdlog::set_pattern("%Y-%m-%dT%H:%M:%S.%e%z [%l] %v");
-    } catch (std::exception& e) {
-        // NOTE: We can't log an exception if the logger couldn't be constructed
-        return 1;
-    }
-
-    mongocxx::instance const mongocxx_instance{};
-#if CLP_BUILD_CLP_S_ENABLE_CURL
-    clp::CurlGlobalInstance const curl_instance{};
-#endif
-
+int run_command(int argc, char const* argv[]) {
     CommandLineArguments command_line_arguments("clp-s");
     auto parsing_result = command_line_arguments.parse_arguments(argc, argv);
     switch (parsing_result) {
@@ -595,4 +586,117 @@ int main(int argc, char const* argv[]) {
     }
 
     return 0;
+}
+
+namespace {
+/**
+ * Runs `clp-s s <archives_dir> <query> file --path <output_path>`.
+ * @return clp-s's exit code.
+ */
+int run_query(
+        std::string const& archives_dir,
+        std::string const& query,
+        std::string const& output_path
+) {
+    char const* argv[]
+            = {"clp-s",
+               "s",
+               archives_dir.c_str(),
+               query.c_str(),
+               "file",
+               "--path",
+               output_path.c_str()};
+    try {
+        return run_command(7, argv);
+    } catch (std::exception const& e) {
+        SPDLOG_ERROR("batch: query failed - {}", e.what());
+        return 1;
+    }
+}
+
+/**
+ * `clp-s batch [-j threads] <archives dir> <queries file> [output dir]`: sets up DOCA once, then
+ * runs every query in the file (one KQL query per line; blank lines and lines starting with '#'
+ * are skipped) on `threads` worker threads (default 1), each taking the next query when it
+ * finishes one. Query N's results go to <output dir>/<N>.txt; without an output dir, results are
+ * discarded.
+ * @return 0 if every query succeeded, 1 otherwise.
+ */
+int batch(int argc, char const* argv[]) {
+    int arg = 2;
+    size_t num_threads = 1;
+    if (argc > arg + 1 && std::string_view{argv[arg]} == "-j") {
+        num_threads = std::strtoul(argv[arg + 1], nullptr, 10);
+        arg += 2;
+    }
+    if (argc < arg + 2 || 0 == num_threads) {
+        SPDLOG_ERROR("usage: clp-s batch [-j threads] <archives dir> <queries file> [output dir]");
+        return 1;
+    }
+    std::string const archives_dir{argv[arg]};
+    std::ifstream queries_file{argv[arg + 1]};
+    if (false == queries_file.is_open()) {
+        SPDLOG_ERROR("batch: can't open queries file {}", argv[arg + 1]);
+        return 1;
+    }
+    std::string const output_dir{argc > arg + 2 ? argv[arg + 2] : ""};
+    if (false == output_dir.empty()) {
+        std::filesystem::create_directories(output_dir);
+    }
+    std::vector<std::string> queries;
+    for (std::string line; std::getline(queries_file, line);) {
+        if (false == line.empty() && '#' != line[0]) {
+            queries.push_back(line);
+        }
+    }
+
+    if (false == clp_s::doca_deflate_init(num_threads)) {
+        SPDLOG_ERROR("batch: DOCA setup failed");
+        return 1;
+    }
+
+    std::atomic<size_t> next_query{0};
+    std::atomic<int> num_failed{0};
+    auto worker = [&]() {
+        for (size_t i = next_query++; i < queries.size(); i = next_query++) {
+            std::string const output_path
+                    = output_dir.empty() ? std::string{"/dev/null"}
+                                         : fmt::format("{}/{}.txt", output_dir, i + 1);
+            if (0 != run_query(archives_dir, queries[i], output_path)) {
+                SPDLOG_ERROR("batch: query {} failed: {}", i + 1, queries[i]);
+                ++num_failed;
+            }
+        }
+    };
+    std::vector<std::thread> workers;
+    for (size_t t = 0; t < num_threads; ++t) {
+        workers.emplace_back(worker);
+    }
+    for (auto& w : workers) {
+        w.join();
+    }
+    return 0 == num_failed ? 0 : 1;
+}
+}  // namespace
+
+int main(int argc, char const* argv[]) {
+    try {
+        auto stderr_logger = spdlog::stderr_logger_mt("stderr");  // _mt: batch mode logs from threads
+        spdlog::set_default_logger(stderr_logger);
+        spdlog::set_pattern("%Y-%m-%dT%H:%M:%S.%e%z [%l] %v");
+    } catch (std::exception& e) {
+        // NOTE: We can't log an exception if the logger couldn't be constructed
+        return 1;
+    }
+
+    mongocxx::instance const mongocxx_instance{};
+#if CLP_BUILD_CLP_S_ENABLE_CURL
+    clp::CurlGlobalInstance const curl_instance{};
+#endif
+
+    // `clp-s batch ...` sets up DOCA once and runs many queries; anything else runs once.
+    if (argc >= 2 && std::string_view{argv[1]} == "batch") {
+        return batch(argc, argv);
+    }
+    return run_command(argc, argv);
 }

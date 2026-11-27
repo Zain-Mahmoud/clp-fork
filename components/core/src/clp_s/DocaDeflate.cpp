@@ -1,9 +1,16 @@
 // Decompresses raw-DEFLATE blocks on the BlueField-3 engine with DOCA Compress, one at a time.
 // Each block is copied into a buffer registered with the device, decompressed, and copied back.
+//
+// Threads: the DOCA objects are set up once and shared. Each thread that decompresses gets its own
+// slot (an input + output area) in the registered buffer, so the copies in and out need no lock;
+// a mutex lets only one thread at a time use the shared objects (submit and wait for a block).
 #include "DocaDeflate.hpp"
 
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 #include <doca_buf.h>
 #include <doca_buf_inventory.h>
@@ -18,15 +25,18 @@
 namespace clp_s {
 namespace {
 constexpr size_t cInSize = 2 * cDeflateBlockSize;  // room for blocks that don't compress
-constexpr size_t cBufSize = cInSize + cDeflateBlockSize;
+constexpr size_t cSlotSize = cInSize + cDeflateBlockSize;  // input, then output
 
 doca_dev* g_dev = nullptr;
 doca_compress* g_compress = nullptr;
 doca_pe* g_pe = nullptr;
 doca_mmap* g_mmap = nullptr;
 doca_buf_inventory* g_inventory = nullptr;
-char* g_buf = nullptr;  // input at g_buf, output at g_buf + cInSize
+char* g_buf = nullptr;  // g_num_slots slots of cSlotSize bytes
+size_t g_num_slots = 0;
+std::atomic<size_t> g_next_slot{0};
 
+std::mutex g_mutex;  // guards the DOCA objects above, and g_done/g_status
 bool g_done = false;
 doca_error_t g_status = DOCA_SUCCESS;
 
@@ -35,7 +45,8 @@ void on_done(doca_compress_task_decompress_deflate* task, doca_data, doca_data) 
     g_done = true;
 }
 
-bool init() {
+bool init(size_t num_slots) {
+    g_num_slots = num_slots;
     doca_devinfo** list = nullptr;
     uint32_t n = 0;
     if (DOCA_SUCCESS != doca_devinfo_create_list(&list, &n)) {
@@ -48,7 +59,7 @@ bool init() {
     }
     doca_devinfo_destroy_list(list);
 
-    g_buf = static_cast<char*>(std::aligned_alloc(4096, cBufSize));
+    g_buf = static_cast<char*>(std::aligned_alloc(4096, num_slots * cSlotSize));
     return nullptr != g_dev && nullptr != g_buf
            && DOCA_SUCCESS == doca_compress_create(g_dev, &g_compress)
            && DOCA_SUCCESS == doca_pe_create(&g_pe)
@@ -62,7 +73,7 @@ bool init() {
                       )
            && DOCA_SUCCESS == doca_ctx_start(doca_compress_as_ctx(g_compress))
            && DOCA_SUCCESS == doca_mmap_create(&g_mmap)
-           && DOCA_SUCCESS == doca_mmap_set_memrange(g_mmap, g_buf, cBufSize)
+           && DOCA_SUCCESS == doca_mmap_set_memrange(g_mmap, g_buf, num_slots * cSlotSize)
            && DOCA_SUCCESS == doca_mmap_set_permissions(g_mmap, DOCA_ACCESS_FLAG_LOCAL_READ_WRITE)
            && DOCA_SUCCESS == doca_mmap_add_dev(g_mmap, g_dev)
            && DOCA_SUCCESS == doca_mmap_start(g_mmap)
@@ -71,24 +82,43 @@ bool init() {
 }
 }  // namespace
 
+bool doca_deflate_init(size_t num_threads) {
+    // Runs once, on the first call from anywhere; later calls return the same result.
+    static bool const ready = init(0 == num_threads ? 1 : num_threads);
+    return ready;
+}
+
 bool doca_deflate_decompress(char const* in, size_t in_size, char* out, size_t out_size) {
-    static bool const ready = init();
-    if (false == ready || in_size > cInSize || out_size > cDeflateBlockSize) {
+    if (false == doca_deflate_init() || in_size > cInSize || out_size > cDeflateBlockSize) {
         return false;
     }
-    std::memcpy(g_buf, in, in_size);
+    // This thread's slot, picked on its first block.
+    thread_local size_t const slot = g_next_slot.fetch_add(1);
+    if (slot >= g_num_slots) {
+        std::fprintf(
+                stderr,
+                "DocaDeflate: more threads decompressing than the %zu given to doca_deflate_init\n",
+                g_num_slots
+        );
+        return false;
+    }
+    char* const slot_in = g_buf + slot * cSlotSize;
+    char* const slot_out = slot_in + cInSize;
+    std::memcpy(slot_in, in, in_size);
+
+    std::unique_lock lock{g_mutex};
 
     doca_buf* src = nullptr;
     doca_buf* dst = nullptr;
     doca_compress_task_decompress_deflate* task = nullptr;
     g_done = false;
     bool ok = DOCA_SUCCESS
-                      == doca_buf_inventory_buf_get_by_data(g_inventory, g_mmap, g_buf, in_size, &src)
+                      == doca_buf_inventory_buf_get_by_data(g_inventory, g_mmap, slot_in, in_size, &src)
               && DOCA_SUCCESS
                          == doca_buf_inventory_buf_get_by_addr(
                                  g_inventory,
                                  g_mmap,
-                                 g_buf + cInSize,
+                                 slot_out,
                                  out_size,
                                  &dst
                          )
@@ -109,9 +139,6 @@ bool doca_deflate_decompress(char const* in, size_t in_size, char* out, size_t o
     size_t len = 0;
     ok = ok && DOCA_SUCCESS == g_status && DOCA_SUCCESS == doca_buf_get_data_len(dst, &len)
          && len == out_size;
-    if (ok) {
-        std::memcpy(out, g_buf + cInSize, out_size);
-    }
     if (nullptr != task) {
         doca_task_free(doca_compress_task_decompress_deflate_as_task(task));
     }
@@ -120,6 +147,11 @@ bool doca_deflate_decompress(char const* in, size_t in_size, char* out, size_t o
     }
     if (nullptr != dst) {
         doca_buf_dec_refcount(dst, nullptr);
+    }
+    lock.unlock();
+
+    if (ok) {
+        std::memcpy(out, slot_out, out_size);  // this thread's slot: no lock needed
     }
     return ok;
 }
