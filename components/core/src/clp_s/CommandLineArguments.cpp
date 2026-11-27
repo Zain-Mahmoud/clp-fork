@@ -892,7 +892,7 @@ CommandLineArguments::parse_arguments(int argc, char const** argv) {
                     "plain-text",
                     po::bool_switch(&file_options.plain_text),
                     "Write results as plain text, exactly as standard output would, instead of"
-                    " msgpack"
+                    " msgpack. Appends to the file."
             );
 
             std::vector<std::string> unrecognized_options

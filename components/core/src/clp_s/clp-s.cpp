@@ -669,6 +669,10 @@ int batch(int argc, char const* argv[]) {
             std::string const output_path
                     = output_dir.empty() ? std::string{"/dev/null"}
                                          : fmt::format("{}/{}.txt", output_dir, i + 1);
+            if (false == output_dir.empty()) {
+                // Start empty: the output handler appends (one handler per archive).
+                std::ofstream{output_path, std::ios::trunc};
+            }
             if (0 != run_query(archives_dir, queries[i], output_path)) {
                 SPDLOG_ERROR("batch: query {} failed: {}", i + 1, queries[i]);
                 ++num_failed;

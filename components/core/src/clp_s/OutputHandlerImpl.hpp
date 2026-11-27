@@ -63,14 +63,15 @@ public:
 
 /**
  * Output handler that writes the same text as StandardOutputHandler, but to a file. Used by batch
- * mode, where several threads can't share standard output.
+ * mode, where several threads can't share standard output. It appends: clp-s creates one handler
+ * per archive, so truncating here would keep only the last archive's results.
  */
 class TextFileOutputHandler : public ::clp_s::search::OutputHandler {
 public:
     // Constructors
     explicit TextFileOutputHandler(std::string const& path)
             : ::clp_s::search::OutputHandler(false, true) {
-        m_file_writer.open(path, FileWriter::OpenMode::CreateForWriting);
+        m_file_writer.open(path, FileWriter::OpenMode::CreateIfNonexistentForAppending);
     }
 
     ~TextFileOutputHandler() override { m_file_writer.close(); }
