@@ -122,8 +122,7 @@ set(
         ../TimestampPattern.hpp
         ../Utils.cpp
         ../Utils.hpp
-        ../DocaDeflate.cpp
-        ../DocaDeflate.hpp
+        ${CLP_S_DEFLATE_SOURCES_REL}
         ../ZstdCompressor.cpp
         ../ZstdCompressor.hpp
         ../ZstdDecompressor.cpp

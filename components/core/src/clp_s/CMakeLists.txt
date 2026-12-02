@@ -1,11 +1,39 @@
-# ZstdCompressor/ZstdDecompressor use DEFLATE: libdeflate to compress, and DOCA Compress to
-# decompress on the BlueField-3 hardware engine. DOCA's .pc files are found through
-# PKG_CONFIG_PATH (e.g. /opt/mellanox/doca/lib/aarch64-linux-gnu/pkgconfig).
+# ZstdCompressor/ZstdDecompressor use DEFLATE: libdeflate to compress, and the BlueField-3 hardware
+# engine to decompress, through either DOCA Compress (default) or, with -DCLP_S_USE_DPK=ON,
+# dpKernels (needs dpKernels' dp_manager running; DOCA's .pc files are found through
+# PKG_CONFIG_PATH, e.g. /opt/mellanox/doca/lib/aarch64-linux-gnu/pkgconfig).
+option(CLP_S_USE_DPK "Decompress with dpKernels instead of DOCA Compress" OFF)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBDEFLATE REQUIRED IMPORTED_TARGET libdeflate)
-pkg_check_modules(DOCA REQUIRED IMPORTED_TARGET doca-common doca-compress)
 add_library(clp_s_deflate INTERFACE)
-target_link_libraries(clp_s_deflate INTERFACE PkgConfig::DOCA PkgConfig::LIBDEFLATE)
+if(CLP_S_USE_DPK)
+        set(CLP_S_DPK_ROOT "$ENV{HOME}/DP-Kernels" CACHE PATH "Path to a built DP-Kernels checkout")
+        find_library(
+                DPK_EMBED_RUNTIME
+                dpk_embed_runtime
+                PATHS "${CLP_S_DPK_ROOT}/build"
+                NO_DEFAULT_PATH
+                REQUIRED
+        )
+        pkg_check_modules(DPK_DOCA_COMMON REQUIRED doca-common)
+        pkg_check_modules(DPK_MIMALLOC REQUIRED mimalloc)
+        set(CLP_S_DEFLATE_SOURCES DpkDecompressor.cpp DpkDecompressor.hpp)
+        target_compile_definitions(clp_s_deflate INTERFACE CLP_S_USE_DPK)
+        target_include_directories(
+                clp_s_deflate
+                INTERFACE
+                "${CLP_S_DPK_ROOT}/DPManager"
+                "${CLP_S_DPK_ROOT}/Common"
+                ${DPK_DOCA_COMMON_INCLUDE_DIRS}
+                ${DPK_MIMALLOC_INCLUDE_DIRS}
+        )
+        target_link_libraries(clp_s_deflate INTERFACE "${DPK_EMBED_RUNTIME}" PkgConfig::LIBDEFLATE)
+else()
+        pkg_check_modules(DOCA REQUIRED IMPORTED_TARGET doca-common doca-compress)
+        set(CLP_S_DEFLATE_SOURCES DocaDeflate.cpp DocaDeflate.hpp)
+        target_link_libraries(clp_s_deflate INTERFACE PkgConfig::DOCA PkgConfig::LIBDEFLATE)
+endif()
+list(TRANSFORM CLP_S_DEFLATE_SOURCES PREPEND "../" OUTPUT_VARIABLE CLP_S_DEFLATE_SOURCES_REL)
 
 add_subdirectory(ffi)
 add_subdirectory(filter)
@@ -256,8 +284,7 @@ set(
         TraceableException.hpp
         Utils.cpp
         Utils.hpp
-        DocaDeflate.cpp
-        DocaDeflate.hpp
+        ${CLP_S_DEFLATE_SOURCES}
         ZstdCompressor.cpp
         ZstdCompressor.hpp
         ZstdDecompressor.cpp

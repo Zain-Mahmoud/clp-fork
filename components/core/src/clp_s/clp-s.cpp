@@ -36,7 +36,11 @@
 #include "../reducer/network_utils.hpp"
 #include "CommandLineArguments.hpp"
 #include "Defs.hpp"
+#ifdef CLP_S_USE_DPK
+#include "DpkDecompressor.hpp"
+#else
 #include "DocaDeflate.hpp"
+#endif
 #include "JsonConstructor.hpp"
 #include "JsonParser.hpp"
 #include "kv_ir_search.hpp"
@@ -621,8 +625,30 @@ int run_query(
     }
 }
 
+void worker(
+        std::vector<std::string> const& queries,
+        std::string const& output_dir,
+        std::string const& archives_dir,
+        std::atomic<size_t>& next_query,
+        std::atomic<int>& num_failed
+) {
+    for (size_t i = next_query++; i < queries.size(); i = next_query++) {
+        std::string const output_path
+                = output_dir.empty() ? std::string{"/dev/null"}
+                                     : fmt::format("{}/{}.txt", output_dir, i + 1);
+        if (false == output_dir.empty()) {
+            // Start empty: the output handler appends (one handler per archive).
+            std::ofstream{output_path, std::ios::trunc};
+        }
+        if (0 != run_query(archives_dir, queries[i], output_path)) {
+            SPDLOG_ERROR("batch: query {} failed: {}", i + 1, queries[i]);
+            ++num_failed;
+        }
+    }
+}
+
 /**
- * `clp-s batch [-j threads] <archives dir> <queries file> [output dir]`: sets up DOCA once, then
+ * `clp-s batch [-j threads] <archives dir> <queries file> [output dir]`: sets up DOCA (or dpKernels) once, then
  * runs every query in the file (one KQL query per line; blank lines and lines starting with '#'
  * are skipped) on `threads` worker threads (default 1), each taking the next query when it
  * finishes one. Query N's results go to <output dir>/<N>.txt; without an output dir, results are
@@ -657,31 +683,29 @@ int batch(int argc, char const* argv[]) {
         }
     }
 
+#ifdef CLP_S_USE_DPK
+    if (false == clp_s::dpk_deflate_init(num_threads)) {
+        SPDLOG_ERROR("batch: dpKernels setup failed");
+#else
     if (false == clp_s::doca_deflate_init(num_threads)) {
         SPDLOG_ERROR("batch: DOCA setup failed");
+#endif
         return 1;
     }
 
     std::atomic<size_t> next_query{0};
     std::atomic<int> num_failed{0};
-    auto worker = [&]() {
-        for (size_t i = next_query++; i < queries.size(); i = next_query++) {
-            std::string const output_path
-                    = output_dir.empty() ? std::string{"/dev/null"}
-                                         : fmt::format("{}/{}.txt", output_dir, i + 1);
-            if (false == output_dir.empty()) {
-                // Start empty: the output handler appends (one handler per archive).
-                std::ofstream{output_path, std::ios::trunc};
-            }
-            if (0 != run_query(archives_dir, queries[i], output_path)) {
-                SPDLOG_ERROR("batch: query {} failed: {}", i + 1, queries[i]);
-                ++num_failed;
-            }
-        }
-    };
+
     std::vector<std::thread> workers;
     for (size_t t = 0; t < num_threads; ++t) {
-        workers.emplace_back(worker);
+        workers.emplace_back(
+                worker,
+                std::cref(queries),
+                std::cref(output_dir),
+                std::cref(archives_dir),
+                std::ref(next_query),
+                std::ref(num_failed)
+        );
     }
     for (auto& w : workers) {
         w.join();
@@ -706,8 +730,12 @@ int main(int argc, char const* argv[]) {
 #endif
 
     // `clp-s batch ...` sets up DOCA once and runs many queries; anything else runs once.
-    if (argc >= 2 && std::string_view{argv[1]} == "batch") {
-        return batch(argc, argv);
-    }
-    return run_command(argc, argv);
+    int const exit_code = (argc >= 2 && std::string_view{argv[1]} == "batch")
+                                  ? batch(argc, argv)
+                                  : run_command(argc, argv);
+#ifdef CLP_S_USE_DPK
+    // Skips the exit-time cleanup that crashes when dpKernels was used (see DpkDecompressor.hpp).
+    clp_s::dpk_deflate_exit_if_started(exit_code);
+#endif
+    return exit_code;
 }

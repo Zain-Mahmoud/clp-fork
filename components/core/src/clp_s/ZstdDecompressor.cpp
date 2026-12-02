@@ -12,11 +12,23 @@
 
 #include <spdlog/spdlog.h>
 
+#ifdef CLP_S_USE_DPK
+#include "DpkDecompressor.hpp"
+#else
 #include "DocaDeflate.hpp"
+#endif
 #include "ZstdCompressor.hpp"
 
 
 namespace clp_s {
+namespace {
+#ifdef CLP_S_USE_DPK
+constexpr auto deflate_decompress = dpk_deflate_decompress;
+#else
+constexpr auto deflate_decompress = doca_deflate_decompress;
+#endif
+}  // namespace
+
 ZstdDecompressor::ZstdDecompressor()
         : Decompressor(CompressorType::ZSTD),
           m_input_type(InputType::NotInitialized),
@@ -103,7 +115,7 @@ ErrorCode ZstdDecompressor::load_block() {
 
     m_block.resize(uncompressed_size);
     if (false
-        == doca_deflate_decompress(
+        == deflate_decompress(
                 m_compressed_block.data(),
                 compressed_size,
                 m_block.data(),

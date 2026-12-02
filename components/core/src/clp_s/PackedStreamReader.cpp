@@ -9,6 +9,9 @@
 #include "../clp/ErrorCode.hpp"
 #include "archive_constants.hpp"
 #include "ArchiveReaderAdaptor.hpp"
+#ifdef CLP_S_USE_DPK
+    #include "DpkDecompressor.hpp"
+#endif
 #include "ErrorCode.hpp"
 #include "ReaderUtils.hpp"
 #include "TraceableException.hpp"
@@ -104,7 +107,7 @@ void PackedStreamReader::close() {
 
 void
 PackedStreamReader::read_stream(size_t stream_id, std::shared_ptr<char[]>& buf, size_t& buf_size) {
-    constexpr size_t cDecompressorFileReadBufferCapacity = 64 * 1024;  // 64 KiB
+    [[maybe_unused]] constexpr size_t cDecompressorFileReadBufferCapacity = 64 * 1024;  // 64 KiB
     if (stream_id >= m_stream_metadata.size()) {
         throw OperationFailed(ErrorCodeCorrupt, __FILENAME__, __LINE__);
     }
@@ -142,15 +145,54 @@ PackedStreamReader::read_stream(size_t stream_id, std::shared_ptr<char[]>& buf, 
     if ((stream_id + 1) < m_stream_metadata.size()) {
         end_pos = m_begin_offset + m_stream_metadata[stream_id + 1].file_offset;
     }
-    clp::BoundedReader bounded_reader{m_packed_stream_reader.get(), end_pos};
 
-    m_packed_stream_decompressor.open(bounded_reader, cDecompressorFileReadBufferCapacity);
     if (buf_size < uncompressed_size) {
         // make_shared is supposed to work here for c++20, but it seems like the compiler version
         // we use doesn't support it, so we convert a unique_ptr to a shared_ptr instead.
         buf = std::make_unique<char[]>(uncompressed_size);
         buf_size = uncompressed_size;
     }
+
+#ifdef CLP_S_USE_DPK
+    // Read the whole compressed stream in one go, so that all of its blocks can be submitted to
+    // dpKernels at once instead of one at a time. The last stream's bound comes from the archive
+    // header and can extend past the end of the file, so stop early at EOF.
+    if (end_pos < adjusted_file_offset) {
+        throw OperationFailed(ErrorCodeCorrupt, __FILENAME__, __LINE__);
+    }
+    size_t const max_compressed_size = end_pos - adjusted_file_offset;
+    m_compressed_stream.resize(max_compressed_size);
+    size_t compressed_size{0};
+    while (compressed_size < max_compressed_size) {
+        size_t num_bytes_read{0};
+        auto const error = m_packed_stream_reader->try_read(
+                m_compressed_stream.data() + compressed_size,
+                max_compressed_size - compressed_size,
+                num_bytes_read
+        );
+        if (clp::ErrorCode::ErrorCode_EndOfFile == error
+            || (clp::ErrorCode::ErrorCode_Success == error && 0 == num_bytes_read))
+        {
+            break;
+        }
+        if (clp::ErrorCode::ErrorCode_Success != error) {
+            throw OperationFailed(static_cast<ErrorCode>(error), __FILENAME__, __LINE__);
+        }
+        compressed_size += num_bytes_read;
+    }
+    if (false
+        == dpk_deflate_decompress_stream(
+                m_compressed_stream.data(),
+                compressed_size,
+                buf.get(),
+                uncompressed_size
+        ))
+    {
+        throw OperationFailed(ErrorCodeFailure, __FILENAME__, __LINE__);
+    }
+#else
+    clp::BoundedReader bounded_reader{m_packed_stream_reader.get(), end_pos};
+    m_packed_stream_decompressor.open(bounded_reader, cDecompressorFileReadBufferCapacity);
     if (auto error
         = m_packed_stream_decompressor.try_read_exact_length(buf.get(), uncompressed_size);
         ErrorCodeSuccess != error)
@@ -158,5 +200,6 @@ PackedStreamReader::read_stream(size_t stream_id, std::shared_ptr<char[]>& buf, 
         throw OperationFailed(error, __FILENAME__, __LINE__);
     }
     m_packed_stream_decompressor.close_for_reuse();
+#endif
 }
 }  // namespace clp_s
