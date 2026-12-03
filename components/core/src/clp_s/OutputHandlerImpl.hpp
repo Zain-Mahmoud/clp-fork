@@ -62,6 +62,40 @@ public:
 };
 
 /**
+ * Output handler that writes the same text as StandardOutputHandler, but to a file. Used by batch
+ * mode, where several threads can't share standard output. It appends: clp-s creates one handler
+ * per archive, so truncating here would keep only the last archive's results.
+ */
+class TextFileOutputHandler : public ::clp_s::search::OutputHandler {
+public:
+    // Constructors
+    explicit TextFileOutputHandler(std::string const& path)
+            : ::clp_s::search::OutputHandler(false, true) {
+        m_file_writer.open(path, FileWriter::OpenMode::CreateIfNonexistentForAppending);
+    }
+
+    ~TextFileOutputHandler() override { m_file_writer.close(); }
+
+    // Methods inherited from OutputHandler
+    [[nodiscard]] auto write(
+            std::string_view message,
+            [[maybe_unused]] epochtime_t timestamp,
+            [[maybe_unused]] std::string_view archive_id,
+            [[maybe_unused]] int64_t log_event_idx
+    ) -> ErrorCode override {
+        return write(message);
+    }
+
+    [[nodiscard]] auto write(std::string_view message) -> ErrorCode override {
+        m_file_writer.write(message.data(), message.size());
+        return ErrorCode::ErrorCodeSuccess;
+    }
+
+private:
+    FileWriter m_file_writer;
+};
+
+/**
  * Output handler that writes to a file.
  */
 class FileOutputHandler : public ::clp_s::search::OutputHandler {
