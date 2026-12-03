@@ -38,6 +38,8 @@
 #include "Defs.hpp"
 #ifdef CLP_S_USE_DPK
 #include "DpkDecompressor.hpp"
+#elif defined(CLP_S_USE_SW_DEFLATE)
+#include "SwDeflate.hpp"
 #else
 #include "DocaDeflate.hpp"
 #endif
@@ -686,6 +688,9 @@ int batch(int argc, char const* argv[]) {
 #ifdef CLP_S_USE_DPK
     if (false == clp_s::dpk_deflate_init(num_threads)) {
         SPDLOG_ERROR("batch: dpKernels setup failed");
+#elif defined(CLP_S_USE_SW_DEFLATE)
+    if (false == clp_s::sw_deflate_init(num_threads)) {
+        SPDLOG_ERROR("batch: software deflate setup failed");
 #else
     if (false == clp_s::doca_deflate_init(num_threads)) {
         SPDLOG_ERROR("batch: DOCA setup failed");

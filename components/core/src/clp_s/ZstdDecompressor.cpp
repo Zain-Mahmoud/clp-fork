@@ -14,6 +14,8 @@
 
 #ifdef CLP_S_USE_DPK
 #include "DpkDecompressor.hpp"
+#elif defined(CLP_S_USE_SW_DEFLATE)
+#include "SwDeflate.hpp"
 #else
 #include "DocaDeflate.hpp"
 #endif
@@ -24,6 +26,8 @@ namespace clp_s {
 namespace {
 #ifdef CLP_S_USE_DPK
 constexpr auto deflate_decompress = dpk_deflate_decompress;
+#elif defined(CLP_S_USE_SW_DEFLATE)
+constexpr auto deflate_decompress = sw_deflate_decompress;
 #else
 constexpr auto deflate_decompress = doca_deflate_decompress;
 #endif

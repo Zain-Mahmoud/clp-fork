@@ -2,7 +2,13 @@
 # engine to decompress, through either DOCA Compress (default) or, with -DCLP_S_USE_DPK=ON,
 # dpKernels (needs dpKernels' dp_manager running; DOCA's .pc files are found through
 # PKG_CONFIG_PATH, e.g. /opt/mellanox/doca/lib/aarch64-linux-gnu/pkgconfig).
+# With -DCLP_S_USE_SW_DEFLATE=ON, libdeflate decompresses on the CPU instead (machines without a
+# BlueField-3, e.g. the host).
 option(CLP_S_USE_DPK "Decompress with dpKernels instead of DOCA Compress" OFF)
+option(CLP_S_USE_SW_DEFLATE "Decompress with libdeflate on the CPU (no DOCA or dpKernels)" OFF)
+if(CLP_S_USE_DPK AND CLP_S_USE_SW_DEFLATE)
+        message(FATAL_ERROR "Set at most one of CLP_S_USE_DPK and CLP_S_USE_SW_DEFLATE")
+endif()
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(LIBDEFLATE REQUIRED IMPORTED_TARGET libdeflate)
 add_library(clp_s_deflate INTERFACE)
@@ -28,6 +34,10 @@ if(CLP_S_USE_DPK)
                 ${DPK_MIMALLOC_INCLUDE_DIRS}
         )
         target_link_libraries(clp_s_deflate INTERFACE "${DPK_EMBED_RUNTIME}" PkgConfig::LIBDEFLATE)
+elseif(CLP_S_USE_SW_DEFLATE)
+        set(CLP_S_DEFLATE_SOURCES SwDeflate.cpp SwDeflate.hpp)
+        target_compile_definitions(clp_s_deflate INTERFACE CLP_S_USE_SW_DEFLATE)
+        target_link_libraries(clp_s_deflate INTERFACE PkgConfig::LIBDEFLATE)
 else()
         pkg_check_modules(DOCA REQUIRED IMPORTED_TARGET doca-common doca-compress)
         set(CLP_S_DEFLATE_SOURCES DocaDeflate.cpp DocaDeflate.hpp)
