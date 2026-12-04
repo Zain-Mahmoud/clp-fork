@@ -11,6 +11,8 @@
 #include "ArchiveReaderAdaptor.hpp"
 #ifdef CLP_S_USE_DPK
     #include "DpkDecompressor.hpp"
+#elif !defined(CLP_S_USE_SW_DEFLATE)
+    #include "DocaDeflate.hpp"
 #endif
 #include "ErrorCode.hpp"
 #include "ReaderUtils.hpp"
@@ -153,9 +155,9 @@ PackedStreamReader::read_stream(size_t stream_id, std::shared_ptr<char[]>& buf, 
         buf_size = uncompressed_size;
     }
 
-#ifdef CLP_S_USE_DPK
+#if !defined(CLP_S_USE_SW_DEFLATE)
     // Read the whole compressed stream in one go, so that all of its blocks can be submitted to
-    // dpKernels at once instead of one at a time. The last stream's bound comes from the archive
+    // the engine (through dpKernels or DOCA) at once instead of one at a time. The last stream's bound comes from the archive
     // header and can extend past the end of the file, so stop early at EOF.
     if (end_pos < adjusted_file_offset) {
         throw OperationFailed(ErrorCodeCorrupt, __FILENAME__, __LINE__);
@@ -180,8 +182,13 @@ PackedStreamReader::read_stream(size_t stream_id, std::shared_ptr<char[]>& buf, 
         }
         compressed_size += num_bytes_read;
     }
+#ifdef CLP_S_USE_DPK
+    constexpr auto decompress_stream = dpk_deflate_decompress_stream;
+#else
+    constexpr auto decompress_stream = doca_deflate_decompress_stream;
+#endif
     if (false
-        == dpk_deflate_decompress_stream(
+        == decompress_stream(
                 m_compressed_stream.data(),
                 compressed_size,
                 buf.get(),
