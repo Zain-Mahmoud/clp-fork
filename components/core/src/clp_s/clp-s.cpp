@@ -13,6 +13,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <chrono>
 
 #include <fmt/format.h>
 #include <mongocxx/instance.hpp>
@@ -632,7 +633,8 @@ void worker(
         std::string const& output_dir,
         std::string const& archives_dir,
         std::atomic<size_t>& next_query,
-        std::atomic<int>& num_failed
+        std::atomic<int>& num_failed,
+        std::vector<double>& latencies_ms
 ) {
     for (size_t i = next_query++; i < queries.size(); i = next_query++) {
         std::string const output_path
@@ -642,7 +644,10 @@ void worker(
             // Start empty: the output handler appends (one handler per archive).
             std::ofstream{output_path, std::ios::trunc};
         }
-        if (0 != run_query(archives_dir, queries[i], output_path)) {
+        auto start = std::chrono::steady_clock::now();
+        int ret = run_query(archives_dir, queries[i], output_path);
+        latencies_ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (0 != ret) {
             SPDLOG_ERROR("batch: query {} failed: {}", i + 1, queries[i]);
             ++num_failed;
         }
@@ -702,6 +707,7 @@ int batch(int argc, char const* argv[]) {
     std::atomic<int> num_failed{0};
 
     std::vector<std::thread> workers;
+    std::vector<double> latencies(queries.size(), 0.0);
     for (size_t t = 0; t < num_threads; ++t) {
         workers.emplace_back(
                 worker,
@@ -709,11 +715,20 @@ int batch(int argc, char const* argv[]) {
                 std::cref(output_dir),
                 std::cref(archives_dir),
                 std::ref(next_query),
-                std::ref(num_failed)
+                std::ref(num_failed),
+                std::ref(latencies)
         );
     }
     for (auto& w : workers) {
         w.join();
+    }
+    char const* path = std::getenv("CLP_S_LATENCY_FILE");
+    if (path != nullptr) {
+        std::ofstream out{path};
+        out << "query_index,threads,latency_ms\n";
+        for (size_t i = 0; i < queries.size(); ++i) {
+            out << i + 1 << ',' << num_threads << ',' << latencies[i] << '\n';
+        }
     }
     return 0 == num_failed ? 0 : 1;
 }
